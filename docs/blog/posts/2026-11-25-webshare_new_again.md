@@ -55,6 +55,15 @@ tags:
 
 - **iOS / macOS（Shadowrocket）：**[点击跳转](https://apps.apple.com/us/app/shadowrocket/id932747118)
 
+###  3X-UI 一键部署命令
+
+在 FinalShell 中复制并执行下面的命令：
+
+固定安装 3X-UI v3.6.0（与本教程版本保持一致）
+```bash
+bash <(curl -Ls https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh) v3.6.0
+```
+
 ### 🎬 链式代理配置教程
 
 用静态住宅 IP 做前置代理时，可按下面两条视频配置链式代理。
