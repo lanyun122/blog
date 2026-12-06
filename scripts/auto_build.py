@@ -1,22 +1,31 @@
+import argparse
 import base64
 import concurrent.futures
+import contextlib
 import hashlib
 import html
+import http.client
 import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import ssl
 import statistics
 import struct
+import subprocess
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from itertools import zip_longest
+from pathlib import Path
 
 try:
     import yaml
@@ -107,10 +116,10 @@ class NodeCandidate:
     def dedupe_key(self):
         return self.scheme, self.host.lower(), self.port, self.identity, self.signature
 
-def get_today_password(date_str):
+def get_today_password(date_str, password_file=PASSWORD_FILE):
     """读取当天密码，如果没预设，默认用 MMDD"""
-    if os.path.exists(PASSWORD_FILE):
-        with open(PASSWORD_FILE, "r", encoding="utf-8") as f:
+    if os.path.exists(password_file):
+        with open(password_file, "r", encoding="utf-8") as f:
             pwd_dict = json.load(f)
             return pwd_dict.get(date_str, date_str[5:].replace("-", ""))
     return date_str[5:].replace("-", "")
@@ -932,33 +941,35 @@ def fetch_and_clean_nodes():
         )
     return "\n".join(item.uri for item in selected)
 
-def generate_markdown():
-    now = datetime.now()
-    today_str = now.strftime("%Y-%m-%d")
-    today_cn = now.strftime("%Y年%m月%d日")
-    
-    password = str(get_today_password(today_str))
-    nodes_text = fetch_and_clean_nodes()
-    # 节点来自不受信任的第三方，必须转义后才能嵌入 textarea，避免闭合标签注入脚本。
+def _local_post_marker(post_date):
+    return f"<!-- local-node-speedtest {post_date.isoformat()} -->"
+
+
+def _render_markdown(post_date, password, nodes_text, *, local_tested=False):
+    today_str = post_date.isoformat()
+    today_cn = post_date.strftime("%Y年%m月%d日")
+    local_marker = f"\n{_local_post_marker(post_date)}\n" if local_tested else ""
+    filtering_description = (
+        f"格式和安全检查，两轮下载测速均达到 {LOCAL_MIN_DOWNLOAD_MBPS:g} Mbps"
+        if local_tested else "格式、安全性与三站点真实代理出站筛选"
+    )
+    # 节点来自不受信任的第三方，先转义再嵌入 textarea。
     nodes_html = html.escape(nodes_text, quote=False)
-    # 使用 JSON 字符串字面量，避免密码中的引号或反斜杠破坏 JavaScript。
-    password_js = json.dumps(password, ensure_ascii=False)
-    
-    # 确保保存文章的路径存在
-    os.makedirs(POSTS_DIR, exist_ok=True)
-    
+    # 使用 JSON 字符串字面量，并转义可能终止 HTML script 元素的字符。
+    password_js = json.dumps(password, ensure_ascii=False).replace("<", "\\u003c")
+
     # 构建高转化 Markdown 文章模板
     md_content = f"""---
 date: {today_str}
 categories:
   - 免费节点
 ---
-
+{local_marker}
 # 【免费节点】{today_cn}自动预筛选节点分享 | 每日更新密码解锁
 
 > **⚠️ 使用须知与重要提醒：**
 > 为防止爬虫批量抓取、保障真正粉丝的节点使用体验与速度，本站**不提供长期订阅链接**。
-> 所有免费节点均为**独立单节点**，已经过格式、安全性与三站点真实代理出站筛选，但仍可能因地区网络差异或上游变动而失效。请务必观看**今日 YouTube 视频**获取专属查看口令！
+> 所有免费节点均为**独立单节点**，已经过{filtering_description}，仍可能因地区网络差异或上游变动而失效。请务必观看**今日 YouTube 视频**获取专属查看口令！
 
 <!-- more -->
 
@@ -1139,11 +1150,923 @@ function copyAllNodes() {{
 </script>
 """
     
+    return md_content
+
+
+def generate_markdown():
+    post_date = datetime.now().date()
+    today_str = post_date.isoformat()
+    password = str(get_today_password(today_str))
+    md_content = _render_markdown(post_date, password, fetch_and_clean_nodes())
+    os.makedirs(POSTS_DIR, exist_ok=True)
     file_path = os.path.join(POSTS_DIR, f"{today_str}.md")
     with open(file_path, "w", encoding="utf-8") as f:
         f.write(md_content)
     print(f"✅ 成功生成今日文章: {file_path}")
     print(f"🔑 今日专属解密密码已设定为: 【 {password} 】")
 
-if __name__ == "__main__":
+# The hosted workflow still calls the original no-argument entry point.
+# Local checks build their own core profile from public subscriptions.
+LOCAL_NODE_SOURCES = (
+    ("ProxyRift Light", "json", "https://raw.githubusercontent.com/rekt0ro/ProxyRift/main/subscriptions/light-singbox.json"),
+    ("Ruk1ng freeSub", "json", "https://raw.githubusercontent.com/Ruk1ng001/freeSub/main/singBox.json"),
+    ("ClashFree", "clash", "https://clashfree.cc/sub/clash.yaml"),
+)
+CLASHSUBURL_PATTERN = "https://nodesub.clashsuburl.com/{date:%Y/%m}/clashsuburl-{date:%Y%m%d}.yaml"
+LOCAL_BEIJING_TIME = timezone(timedelta(hours=8))
+LOCAL_CONNECT_WORKERS = 16
+LOCAL_MIN_DOWNLOAD_MBPS = 3.0
+LOCAL_SAMPLE_SECONDS = 6.0
+LOCAL_SAMPLE_BYTES = 4_000_000
+LOCAL_STREAMS = 3
+LOCAL_TIMEOUT_SECONDS = 5.0
+LOCAL_RECHECK_GAP_SECONDS = 45.0
+LOCAL_BATCH_SIZE = 24
+LOCAL_TARGETS = (
+    ("OVH UK", "lon1-eri.speedtest.network.ovh.net", "/files/100Mb.dat"),
+    ("OVH France", "lil1-rbx.speedtest.network.ovh.net", "/files/100Mb.dat"),
+    ("Vultr Tokyo", "hnd-jp-ping.vultr.com", "/vultr.com.100MB.bin"),
+)
+LOCAL_PROTOCOL_FIELDS = {
+    "hysteria2": {"password", "obfs", "up_mbps", "down_mbps"},
+    "shadowsocks": {"method", "password"},
+    "vless": {"uuid", "flow", "packet_encoding", "transport"},
+    "vmess": {"uuid", "security", "alter_id", "packet_encoding", "transport"},
+    "trojan": {"password", "transport"},
+    "tuic": {"uuid", "password", "congestion_control", "udp_relay_mode", "zero_rtt_handshake"},
+}
+LOCAL_TLS_FIELDS = {
+    "enabled", "server_name", "insecure", "alpn", "min_version", "max_version",
+    "utls", "reality", "certificate_public_key_sha256",
+}
+LOCAL_TRANSPORT_FIELDS = {
+    "ws": {"type", "path", "headers", "max_early_data", "early_data_header_name"},
+    "grpc": {"type", "service_name", "idle_timeout", "ping_timeout", "permit_without_stream"},
+    "http": {"type", "host", "path", "method", "headers", "idle_timeout", "ping_timeout"},
+    "httpupgrade": {"type", "host", "path", "headers"},
+    "quic": {"type"},
+}
+
+
+@dataclass
+class LocalNode:
+    name: str
+    outbound: dict
+    source: str = ""
+
+
+def _local_node(raw):
+    """Build one outbound from a public profile without importing its runtime settings."""
+    common = {"type", "tag", "server", "server_port", "tls", "network"}
+    if not isinstance(raw, dict) or not isinstance(raw.get("type"), str):
+        return None
+    fields = LOCAL_PROTOCOL_FIELDS.get(raw["type"])
+    if fields is None or raw.keys() - (common | fields):
+        return None
+    host = raw.get("server")
+    port = raw.get("server_port")
+    if not isinstance(host, str) or not _valid_public_host(host):
+        return None
+    if type(port) is not int or not 1 <= port <= 65535:
+        return None
+
+    tls = raw.get("tls", {})
+    if not isinstance(tls, dict) or tls.keys() - LOCAL_TLS_FIELDS:
+        return None
+    if tls.get("insecure", False) is not False:
+        return None
+    for key, allowed in (
+        ("utls", {"enabled", "fingerprint"}),
+        ("reality", {"enabled", "public_key", "short_id"}),
+    ):
+        value = tls.get(key, {})
+        if not isinstance(value, dict) or value.keys() - allowed:
+            return None
+
+    if "transport" in raw:
+        transport = raw["transport"]
+        if not isinstance(transport, dict) or not isinstance(transport.get("type"), str):
+            return None
+        allowed = LOCAL_TRANSPORT_FIELDS.get(transport["type"])
+        if allowed is None or transport.keys() - allowed:
+            return None
+
+    if "obfs" in raw:
+        obfs = raw["obfs"]
+        if not isinstance(obfs, dict) or obfs.keys() - {"type", "password"}:
+            return None
+
+    try:
+        addresses = [
+            entry[-1] for entry in _resolve_public_endpoints(host, port)
+            if not ipaddress.ip_address(entry[-1]).is_multicast
+        ]
+    except (OSError, ValueError):
+        return None
+    if not addresses:
+        return None
+
+    outbound = {key: value for key, value in raw.items() if key != "tag"}
+    outbound["server"] = next((ip for ip in addresses if ":" not in ip), addresses[0])
+    if tls.get("enabled"):
+        outbound["tls"] = {**tls, "server_name": tls.get("server_name") or host}
+    name = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(raw.get("tag") or raw["type"]))[:100]
+    if "://" in name:
+        name = raw["type"]
+    return LocalNode(name, outbound)
+
+
+def _local_clash_outbound(proxy):
+    """Translate the connection fields used by the public Clash feeds."""
+    if not isinstance(proxy, dict) or not isinstance(proxy.get("type"), str):
+        return None
+    protocol = proxy["type"].lower()
+    common = {"name", "type", "server", "port", "udp"}
+    security = {"tls", "sni", "servername", "alpn", "client-fingerprint", "skip-cert-verify"}
+    transport = {"network", "ws-opts", "grpc-opts"}
+    fields = {
+        "ss": {"cipher", "password"},
+        "vmess": {"uuid", "cipher", "alterId", "packet-encoding"} | security | transport,
+        "vless": {"uuid", "flow", "packet-encoding", "reality-opts"} | security | transport,
+        "trojan": {"password"} | security | transport,
+        "hysteria2": {"password", "auth", "obfs", "obfs-password"} | security,
+    }.get(protocol)
+    if fields is None or proxy.keys() - (common | fields):
+        return None
+    if proxy.get("skip-cert-verify", False) is not False:
+        return None
+
+    outbound = {
+        "type": "shadowsocks" if protocol == "ss" else protocol,
+        "tag": proxy.get("name") if isinstance(proxy.get("name"), str) else protocol,
+        "server": proxy.get("server"),
+        "server_port": proxy.get("port"),
+    }
+    if protocol in {"ss", "trojan", "hysteria2"}:
+        password = proxy.get("password", proxy.get("auth"))
+        if not isinstance(password, str) or not password:
+            return None
+        outbound["password"] = password
+    if protocol == "ss":
+        cipher = proxy.get("cipher")
+        if not isinstance(cipher, str) or not cipher or cipher.lower() in LEGACY_SS_CIPHERS:
+            return None
+        outbound["method"] = cipher
+        return outbound
+    if protocol in {"vmess", "vless"}:
+        user_id = proxy.get("uuid")
+        if not isinstance(user_id, str):
+            return None
+        try:
+            uuid.UUID(user_id)
+        except ValueError:
+            return None
+        outbound["uuid"] = user_id
+        if "packet-encoding" in proxy:
+            outbound["packet_encoding"] = proxy["packet-encoding"]
+        if protocol == "vmess":
+            outbound["security"] = proxy.get("cipher", "auto")
+            try:
+                outbound["alter_id"] = int(proxy.get("alterId", 0))
+            except (TypeError, ValueError, OverflowError):
+                return None
+        elif proxy.get("flow"):
+            outbound["flow"] = proxy["flow"]
+    if protocol == "hysteria2" and proxy.get("obfs"):
+        if not isinstance(proxy.get("obfs-password"), str):
+            return None
+        outbound["obfs"] = {"type": proxy["obfs"], "password": proxy["obfs-password"]}
+
+    network = proxy.get("network") or "tcp"
+    if not isinstance(network, str):
+        return None
+    if network == "ws":
+        options = proxy.get("ws-opts", {})
+        if not isinstance(options, dict) or options.keys() - {
+            "path", "headers", "max-early-data", "early-data-header-name",
+        } or "grpc-opts" in proxy:
+            return None
+        outbound["transport"] = {
+            "type": "ws",
+            "path": options.get("path") or "/",
+            **{key.replace("-", "_"): value for key, value in options.items() if key != "path"},
+        }
+    elif network == "grpc":
+        options = proxy.get("grpc-opts", {})
+        if not isinstance(options, dict) or options.keys() - {"grpc-service-name"} or "ws-opts" in proxy:
+            return None
+        outbound["transport"] = {"type": "grpc", "service_name": options.get("grpc-service-name", "")}
+    elif network not in {"tcp", "raw"} or proxy.keys() & {"ws-opts", "grpc-opts"}:
+        return None
+
+    reality = proxy.get("reality-opts")
+    if proxy.get("tls") is True or protocol in {"trojan", "hysteria2"} or reality is not None:
+        tls = {"enabled": True, "server_name": proxy.get("servername") or proxy.get("sni") or proxy.get("server")}
+        if proxy.get("alpn"):
+            tls["alpn"] = proxy["alpn"]
+        if proxy.get("client-fingerprint") or reality is not None:
+            fingerprint = proxy.get("client-fingerprint") or "chrome"
+            if not isinstance(fingerprint, str) or fingerprint not in {
+                "chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized",
+            }:
+                return None
+            tls["utls"] = {"enabled": True, "fingerprint": fingerprint}
+        if reality is not None:
+            if not isinstance(reality, dict) or reality.keys() - {"public-key", "short-id"}:
+                return None
+            public_key = reality.get("public-key")
+            short_id = reality.get("short-id", "")
+            if not isinstance(public_key, str) or not public_key or not isinstance(short_id, str):
+                return None
+            tls["reality"] = {"enabled": True, "public_key": public_key, "short_id": short_id}
+        outbound["tls"] = tls
+    elif proxy.get("tls", False) is not False:
+        return None
+    return outbound
+
+
+
+LOCAL_SHARE_SS_METHODS = {
+    "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
+    "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305",
+}
+LOCAL_SHARE_FINGERPRINTS = {
+    "chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized",
+}
+
+
+def _share_query_text(value):
+    """Reject values that older v2rayN releases would unescape or trim a second time."""
+    return (
+        isinstance(value, str)
+        and value == value.strip()
+        and urllib.parse.unquote(value) == value
+        and not any(ord(char) < 32 or ord(char) == 127 for char in value)
+    )
+
+
+def _local_tls_query(tls, protocol):
+    if not tls.get("enabled"):
+        return {"security": "none"} if protocol == "vless" else None
+    if tls.get("insecure") or any(
+        tls.get(key) for key in ("min_version", "max_version", "certificate_public_key_sha256")
+    ):
+        return None
+    server_name = tls.get("server_name")
+    if not _share_query_text(server_name) or not server_name:
+        return None
+
+    query = {"sni": server_name, "insecure": "0"}
+    alpn = tls.get("alpn")
+    if alpn:
+        if not isinstance(alpn, list) or any(not _share_query_text(item) or not item or "," in item for item in alpn):
+            return None
+        query["alpn"] = ",".join(alpn)
+
+    utls = tls.get("utls", {})
+    reality = tls.get("reality", {})
+    if protocol == "hysteria2":
+        return None if utls.get("enabled") or reality.get("enabled") else query
+
+    query["security"] = "tls"
+    if utls.get("enabled"):
+        fingerprint = utls.get("fingerprint") or "chrome"
+        if not isinstance(fingerprint, str) or fingerprint not in LOCAL_SHARE_FINGERPRINTS:
+            return None
+        query["fp"] = fingerprint
+    if reality.get("enabled"):
+        public_key = reality.get("public_key")
+        short_id = reality.get("short_id", "")
+        if "fp" not in query or not _share_query_text(public_key) or not public_key or not _share_query_text(short_id):
+            return None
+        query.update(security="reality", pbk=public_key, sid=short_id)
+    return query
+
+
+def _local_transport_query(transport):
+    kind = transport.get("type")
+    if kind is None:
+        return {"type": "tcp"}
+    if kind == "ws":
+        if transport.get("max_early_data") or transport.get("early_data_header_name"):
+            return None
+        headers = transport.get("headers", {})
+        path = transport.get("path") or "/"
+        if not _share_query_text(path) or not path.startswith("/") or re.search(r"[?&](?:ed|eh)=", path):
+            return None
+        if not isinstance(headers, dict) or any(not isinstance(k, str) or k.lower() != "host" for k in headers):
+            return None
+        if len(headers) > 1:
+            return None
+        host = next(iter(headers.values()), "")
+        if isinstance(host, list) and len(host) == 1:
+            host = host[0]
+        if not _share_query_text(host):
+            return None
+        return {"type": "ws", "path": path, **({"host": host} if host else {})}
+    if kind == "grpc" and not any(transport.get(k) for k in ("idle_timeout", "ping_timeout", "permit_without_stream")):
+        service_name = transport.get("service_name", "")
+        if _share_query_text(service_name):
+            return {"type": "grpc", "serviceName": service_name}
+    return None
+
+
+def _local_share_uri(node):
+    """Serialize only outbounds whose measured settings survive clipboard import."""
+    outbound = node.outbound
+    protocol = outbound["type"]
+    if outbound.get("network"):
+        return None
+
+    endpoint = f"{_format_host(outbound['server'])}:{outbound['server_port']}"
+    label = urllib.parse.quote(node.name, safe="")
+    if protocol == "shadowsocks":
+        method = outbound.get("method")
+        password = outbound.get("password")
+        if (
+            not isinstance(method, str)
+            or method not in LOCAL_SHARE_SS_METHODS
+            or not isinstance(password, str)
+            or not password
+            or outbound.get("tls")
+        ):
+            return None
+        if method.startswith("2022-"):
+            userinfo = f"{urllib.parse.quote(method, safe='')}:{urllib.parse.quote(password, safe='')}"
+        else:
+            userinfo = base64.urlsafe_b64encode(f"{method}:{password}".encode()).decode().rstrip("=")
+        return f"ss://{userinfo}@{endpoint}#{label}"
+
+    if protocol not in {"vless", "trojan", "hysteria2"}:
+        return None
+    query = _local_tls_query(outbound.get("tls", {}), protocol)
+    if query is None:
+        return None
+    if protocol == "hysteria2":
+        if outbound.get("up_mbps") or outbound.get("down_mbps"):
+            return None
+        auth = outbound.get("password")
+        obfs = outbound.get("obfs")
+        if obfs:
+            password = obfs.get("password")
+            if obfs.get("type") != "salamander" or not _share_query_text(password) or not password:
+                return None
+            query.update(obfs="salamander", **{"obfs-password": password})
+    else:
+        transport = _local_transport_query(outbound.get("transport", {}))
+        if transport is None:
+            return None
+        query.update(transport)
+        auth = outbound.get("password")
+        if protocol == "vless":
+            if outbound.get("packet_encoding") not in (None, "", "xudp"):
+                return None
+            auth = outbound.get("uuid")
+            try:
+                uuid.UUID(auth)
+            except (TypeError, ValueError, AttributeError):
+                return None
+            query["encryption"] = "none"
+            flow = outbound.get("flow")
+            if flow:
+                if flow not in ("xtls-rprx-vision", "xtls-rprx-vision-udp443"):
+                    return None
+                query["flow"] = flow
+
+    if not _share_query_text(auth) or not auth:
+        return None
+    userinfo = urllib.parse.quote(auth, safe="")
+    params = urllib.parse.urlencode(query, quote_via=urllib.parse.quote)
+    return f"{protocol}://{userinfo}@{endpoint}?{params}#{label}"
+
+
+def _local_source_specs(today=None):
+    if today is None:
+        today = datetime.now(LOCAL_BEIJING_TIME).date()
+    fixed = tuple((label, kind, (url,)) for label, kind, url in LOCAL_NODE_SOURCES)
+    daily_urls = tuple(CLASHSUBURL_PATTERN.format(date=today - timedelta(days=days)) for days in (0, 1))
+    return fixed + (("Clashsuburl", "clash", daily_urls),)
+
+
+def _fetch_local_source(indexed_source):
+    index, source = indexed_source
+    label, kind, urls = source
+    if kind == "clash" and yaml is None:
+        return label, kind, [], None, "当前 Python 缺少 PyYAML"
+    for url in urls:
+        result = fetch_from_url(index, url)
+        if not result.content:
+            continue
+        if kind == "json":
+            try:
+                profile = json.loads(result.content)
+            except ValueError:
+                continue
+        else:
+            try:
+                profile = yaml.safe_load(result.content)
+            except yaml.YAMLError:
+                continue
+        key = "outbounds" if kind == "json" else "proxies"
+        entries = profile.get(key) if isinstance(profile, dict) else None
+        if isinstance(entries, list) and entries:
+            return label, kind, entries, url, None
+    return label, kind, [], None, "订阅读取失败、格式错误或列表为空"
+
+
+def _load_local_nodes(today=None):
+    sources = _local_source_specs(today)
+    groups = []
+    source_total = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=FETCH_WORKERS) as executor:
+        fetched = list(executor.map(_fetch_local_source, enumerate(sources)))
+        for label, kind, entries, url, error in fetched:
+            if error:
+                print(f"  {label}：{error}", flush=True)
+                continue
+            source_total += len(entries)
+            candidates = entries[:MAX_NODES_PER_SOURCE]
+            if kind == "clash":
+                candidates = [_local_clash_outbound(entry) for entry in candidates]
+            batch = [node for node in executor.map(_local_node, candidates) if node]
+            for node in batch:
+                node.source = label
+            if label == "ProxyRift Light":
+                batch.sort(key=lambda node: node.outbound["type"] != "hysteria2")
+            suffix = f"（{url.rsplit('/', 1)[-1]}）" if label == "Clashsuburl" else ""
+            print(f"  {label}{suffix}：订阅 {len(entries)} 条，支持且可解析 {len(batch)} 条", flush=True)
+            groups.append(batch)
+    if not source_total:
+        raise RuntimeError("本机未能读取任何订阅来源")
+
+    # Interleave sources before applying the global cap so large feeds cannot fill the queue.
+    distinct = {}
+    for group in zip_longest(*groups):
+        for node in group:
+            if node is None:
+                continue
+            try:
+                key = json.dumps(node.outbound, ensure_ascii=False, sort_keys=True)
+            except (TypeError, ValueError, RecursionError):
+                continue
+            distinct.setdefault(key, node)
+            if len(distinct) >= MAX_PROBE_CANDIDATES:
+                return list(distinct.values()), source_total
+    return list(distinct.values()), source_total
+
+def _local_core_config(nodes, ports):
+    inbounds = []
+    outbounds = []
+    rules = []
+    for index, (node, port) in enumerate(zip(nodes, ports)):
+        inbound_tag = f"check-in-{index}"
+        outbound_tag = f"check-node-{index}"
+        inbounds.append({"type": "http", "tag": inbound_tag, "listen": "127.0.0.1", "listen_port": port})
+        outbounds.append({**node.outbound, "tag": outbound_tag})
+        rules.append({"inbound": [inbound_tag], "action": "route", "outbound": outbound_tag})
+    rules.append({"action": "reject"})
+    return {
+        "log": {"disabled": True},
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "route": {"rules": rules},
+    }
+
+
+@contextlib.contextmanager
+def _start_local_core(executable, nodes):
+    """Launch a temporary loopback proxy, with its configuration supplied over stdin."""
+    with contextlib.ExitStack() as stack:
+        sockets = []
+        for _ in nodes:
+            listener = stack.enter_context(socket.socket())
+            listener.bind(("127.0.0.1", 0))
+            sockets.append(listener)
+        ports = [listener.getsockname()[1] for listener in sockets]
+        payload = json.dumps(_local_core_config(nodes, ports)).encode("utf-8")
+
+    with subprocess.Popen(
+        [executable, "run", "-c", "stdin"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    ) as process:
+        try:
+            try:
+                process.stdin.write(payload)
+                process.stdin.close()
+            except OSError as exc:
+                raise RuntimeError("sing-box 未能载入测速配置") from exc
+
+            deadline = time.monotonic() + LOCAL_TIMEOUT_SECONDS
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    raise RuntimeError(f"sing-box 启动失败（退出码 {process.returncode}）")
+                try:
+                    with socket.create_connection(("127.0.0.1", ports[0]), timeout=0.2):
+                        break
+                except OSError:
+                    time.sleep(0.05)
+            else:
+                raise RuntimeError("sing-box 本机测速端口启动超时")
+            yield ports
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+def _local_range_response(port, target, offset, size, context):
+    _, host, path = target
+    client = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=LOCAL_TIMEOUT_SECONDS)
+    client.set_tunnel(host, 443)
+    end = offset + size - 1
+    try:
+        client.request("GET", path, headers={
+            "Host": host,
+            "Range": f"bytes={offset}-{end}",
+            "Accept-Encoding": "identity",
+            "Connection": "close",
+        })
+        response = client.getresponse()
+        if response.status != 206 or not response.getheader("Content-Range", "").startswith(f"bytes {offset}-{end}/"):
+            raise ConnectionError(f"测速端点返回 HTTP {response.status} 或范围不符")
+        if response.getheader("Content-Encoding", "identity").lower() != "identity":
+            raise ConnectionError("测速端点返回了压缩内容")
+        return client, response
+    except BaseException:
+        client.close()
+        raise
+
+
+def _local_probe_target(port, context):
+    for target in LOCAL_TARGETS:
+        try:
+            client, response = _local_range_response(port, target, 0, 4096, context)
+            with contextlib.closing(client), contextlib.closing(response):
+                if len(response.read(4096)) == 4096:
+                    return target
+        except (OSError, http.client.HTTPException):
+            continue
+    return None
+
+
+def _local_download_round(port, target, context, sample_offset):
+    started = []
+    ready = threading.Barrier(
+        LOCAL_STREAMS,
+        action=lambda: started.append(time.perf_counter()),
+        timeout=LOCAL_TIMEOUT_SECONDS,
+    )
+
+    def sample(stream_index):
+        offset = sample_offset + stream_index * LOCAL_SAMPLE_BYTES
+        try:
+            client, response = _local_range_response(port, target, offset, LOCAL_SAMPLE_BYTES, context)
+            with contextlib.closing(client), contextlib.closing(response):
+                ready.wait()
+                deadline = started[0] + LOCAL_SAMPLE_SECONDS
+                received = 0
+                while received < LOCAL_SAMPLE_BYTES and time.perf_counter() < deadline:
+                    try:
+                        chunk = response.read1(min(65536, LOCAL_SAMPLE_BYTES - received))
+                    except TimeoutError:
+                        if time.perf_counter() < deadline:
+                            raise
+                        break
+                    if time.perf_counter() >= deadline:
+                        break
+                    if not chunk:
+                        raise ConnectionError("测速数据提前结束")
+                    received += len(chunk)
+                return received, min(time.perf_counter(), deadline)
+        except (OSError, http.client.HTTPException, threading.BrokenBarrierError):
+            ready.abort()
+            raise
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=LOCAL_STREAMS) as executor:
+        results = list(executor.map(sample, range(LOCAL_STREAMS)))
+    total = sum(byte_count for byte_count, _ in results)
+    elapsed = max(finished for _, finished in results) - started[0]
+    return total * 8 / (elapsed * 1_000_000) if elapsed > 0 else 0.0
+
+
+def _check_local_batch(executable, nodes, context, passed):
+    first_round_passes = []
+    with _start_local_core(executable, nodes) as ports:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=LOCAL_CONNECT_WORKERS) as executor:
+            reachable = list(executor.map(lambda port: _local_probe_target(port, context), ports))
+        print(f"  连通性初筛通过 {sum(target is not None for target in reachable)}/{len(nodes)} 条", flush=True)
+
+        for node, port, preferred_target in zip(nodes, ports, reachable):
+            if preferred_target is None:
+                continue
+            endpoint = (node.outbound["server"], node.outbound["server_port"])
+            if endpoint in passed:
+                continue
+            targets = (preferred_target,) + tuple(target for target in LOCAL_TARGETS if target != preferred_target)
+            for target in targets:
+                try:
+                    speed = _local_download_round(port, target, context, LOCAL_SAMPLE_BYTES * LOCAL_STREAMS)
+                except (OSError, http.client.HTTPException, threading.BrokenBarrierError):
+                    continue
+                if speed >= LOCAL_MIN_DOWNLOAD_MBPS:
+                    first_round_passes.append((node, endpoint, port, target, speed, time.monotonic()))
+                    break
+            else:
+                print(f"  {node.name}：首轮未达到门槛或未完成测速", flush=True)
+
+        for node, endpoint, port, target, first_speed, finished_at in first_round_passes:
+            if endpoint in passed:
+                continue
+            time.sleep(max(0.0, finished_at + LOCAL_RECHECK_GAP_SECONDS - time.monotonic()))
+            try:
+                second_speed = _local_download_round(port, target, context, 2 * LOCAL_SAMPLE_BYTES * LOCAL_STREAMS)
+            except (OSError, http.client.HTTPException, threading.BrokenBarrierError):
+                print(f"  {node.name}：{target[0]} 首轮 {first_speed:.2f} Mbps，复测失败", flush=True)
+                continue
+            passed_both = second_speed >= LOCAL_MIN_DOWNLOAD_MBPS
+            status = "达标" if passed_both else "复测未达标"
+            print(f"  {node.name}：{target[0]} {first_speed:.2f} / {second_speed:.2f} Mbps（{status}）", flush=True)
+            if passed_both:
+                passed[endpoint] = (node, first_speed, second_speed, target[0])
+
+
+def _select_local_nodes(executable, post_date=None, *, shareable_only=False):
+    if not executable or not os.path.isfile(executable):
+        raise RuntimeError("找不到 sing-box，请通过 --sing-box 指定 sing-box.exe 的完整路径")
+    executable = os.path.abspath(executable)
+    try:
+        nodes, source_count = _load_local_nodes(post_date)
+    except OSError as exc:
+        raise RuntimeError("读取订阅或解析公网节点地址失败") from exc
+    print(f"本机测速：各源共读取 {source_count} 条，合并后候选 {len(nodes)} 条", flush=True)
+    if shareable_only:
+        nodes = [node for node in nodes if _local_share_uri(node) is not None]
+        print(f"其中 {len(nodes)} 条配置可以生成客户端分享链接", flush=True)
+    print(f"两轮下载均须达到 {LOCAL_MIN_DOWNLOAD_MBPS:g} Mbps，至少 {MIN_VERIFIED_NODES} 条，最多显示 {MAX_NODES} 条", flush=True)
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    passed = {}
+    for start in range(0, len(nodes), LOCAL_BATCH_SIZE):
+        batch = nodes[start:start + LOCAL_BATCH_SIZE]
+        print(f"第 {start // LOCAL_BATCH_SIZE + 1} 批：测试 {len(batch)} 条", flush=True)
+        try:
+            _check_local_batch(executable, batch, context, passed)
+        except RuntimeError as exc:
+            print(f"  批量配置未能启动，改为逐条测试：{exc}", flush=True)
+            for node in batch:
+                try:
+                    _check_local_batch(executable, [node], context, passed)
+                except RuntimeError:
+                    print(f"  {node.name}：当前 sing-box 无法运行此配置", flush=True)
+        if len(passed) >= MAX_NODES:
+            break
+
+    selected = sorted(passed.values(), key=lambda item: (-min(item[1:3]), item[0].name))[:MAX_NODES]
+    print(f"本机测速结束，{len(passed)} 条不同连接端点达标", flush=True)
+    for index, (node, first, second, target_name) in enumerate(selected, start=1):
+        print(f"  {index:02d}. {node.name} [{node.source} / {node.outbound['type']}] "
+              f"{first:.2f} / {second:.2f} Mbps，{target_name}")
+
+    return selected
+
+
+def check_local_nodes(executable):
+    selected = _select_local_nodes(executable)
+    if len(selected) < MIN_VERIFIED_NODES:
+        print(f"达标数量不足 {MIN_VERIFIED_NODES} 条")
+        return 1
+    return 0
+
+
+def _write_new_local_post(path, markdown):
+    """Commit the completed article without replacing an existing day's file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp", delete=False,
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(markdown)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        try:
+            if os.name == "nt":
+                temporary_path.rename(path)
+            else:
+                os.link(temporary_path, path)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+def _resolve_blog_root(blog_root=None):
+    if blog_root is None:
+        script = Path(__file__).resolve()
+        if script.parent.name != "scripts":
+            raise RuntimeError("请通过 --repo-root 指定博客仓库目录")
+        blog_root = script.parent.parent
+    root = Path(blog_root).resolve()
+    if not (root / "mkdocs.yml").is_file():
+        raise RuntimeError("博客仓库目录应包含 mkdocs.yml")
+    return root
+
+
+def _daily_post_path(blog_root, post_date):
+    return blog_root / POSTS_DIR / f"{post_date.isoformat()}.md"
+
+
+def _is_local_daily_post(path, post_date):
+    if not path.is_file() or path.is_symlink():
+        return False
+    with path.open(encoding="utf-8") as handle:
+        return _local_post_marker(post_date) in handle.read(512).splitlines()
+
+
+def generate_local_post(executable, *, blog_root=None, post_date=None, dry_run=False):
+    root = _resolve_blog_root(blog_root)
+    if post_date is None:
+        post_date = datetime.now(LOCAL_BEIJING_TIME).date()
+    path = _daily_post_path(root, post_date)
+    if not dry_run and (path.exists() or path.is_symlink()):
+        print(f"当天文章已存在，跳过：{path}")
+        return 0
+
+    selected = _select_local_nodes(executable, post_date, shareable_only=True)
+    if len(selected) < MIN_VERIFIED_NODES:
+        print(f"可分享且达标的节点不足 {MIN_VERIFIED_NODES} 个，跳过当天文章")
+        return 1
+
+    links = "\n".join(_local_share_uri(node) for node, *_ in selected)
+    password = str(get_today_password(post_date.isoformat(), root / PASSWORD_FILE))
+    markdown = _render_markdown(post_date, password, links, local_tested=True)
+    if dry_run:
+        print(f"试运行通过：{len(selected)} 个节点，文章目标 {path}")
+    elif _write_new_local_post(path, markdown):
+        print(f"已生成当天文章（{len(selected)} 个节点）：{path}")
+    else:
+        print(f"当天文章已存在，保留现有文件：{path}")
+    return 0
+
+
+
+def _run_publish_git(blog_root, *arguments):
+    environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"}
+    try:
+        result = subprocess.run(
+            [
+                "git", "-c", "user.name=ChrisTalk Blog Automation",
+                "-c", "user.email=actions@github.com", "-C", str(blog_root), *arguments,
+            ],
+            env=environment, capture_output=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Git {arguments[0]} 超时") from exc
+    except FileNotFoundError as exc:
+        raise RuntimeError("找不到 Git，请在闲置电脑上确认 git --version") from exc
+    if result.returncode:
+        raise RuntimeError(f"Git {arguments[0]} 失败（退出码 {result.returncode}）")
+    return result.stdout
+
+
+@contextlib.contextmanager
+def _local_publish_lock(blog_root):
+    git_directory = blog_root / ".git"
+    if not git_directory.is_dir():
+        raise RuntimeError("自动发布需要使用闲置电脑上的独立 Git 克隆目录")
+    with (git_directory / "daily-node-publish.lock").open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("已有一个本机发文任务在运行") from exc
+        yield
+
+
+def _publish_commit_parent(git, commit, article, subject):
+    parents = git("rev-list", "--parents", "-n", "1", commit).split()
+    changes = git("diff-tree", "--no-commit-id", "--name-status", "-r", commit).splitlines()
+    if len(parents) != 2 or changes != [f"A\t{article}"] or git("show", "-s", "--format=%s", commit).strip() != subject:
+        raise RuntimeError("本地发布分支包含额外改动，请先检查仓库")
+    return parents[1]
+
+
+def _publish_local_post(executable, blog_root, post_date):
+    article_path = _daily_post_path(blog_root, post_date)
+    article = article_path.relative_to(blog_root).as_posix()
+    branch = f"node-publish/{post_date.isoformat()}"
+    ref = f"refs/heads/{branch}"
+    subject = f"每日免费节点 {post_date.isoformat()} [本机测速]"
+
+    def git(*arguments):
+        return _run_publish_git(blog_root, *arguments)
+
+    git("fetch", "--no-tags", "origin", "main")
+    remote = git("rev-parse", "FETCH_HEAD").strip()
+    if git("ls-tree", remote, "--", article):
+        print("GitHub 已有当天文章，跳过发布")
+        return 0
+
+    status = git("status", "--porcelain=v1", "-z", "--untracked-files=all")
+    recover_article = status in (f"?? {article}\0", f"A  {article}\0")
+    if status and not (
+        recover_article and git("branch", "--show-current").strip() == branch
+        and _is_local_daily_post(article_path, post_date)
+    ):
+        raise RuntimeError("发布仓库有其他未提交改动，请先检查仓库")
+
+    if not recover_article:
+        if ref in git("for-each-ref", "--format=%(refname)", ref).splitlines():
+            git("switch", branch)
+        else:
+            git("switch", "-c", branch, remote)
+
+    commits = git("rev-list", "--max-count=2", f"{remote}..HEAD").splitlines()
+    if len(commits) > 1 or (commits and recover_article):
+        raise RuntimeError("本地发布分支包含额外提交，请先检查仓库")
+
+    if not commits:
+        if not recover_article:
+            git("merge", "--ff-only", remote)
+            if generate_local_post(executable, blog_root=blog_root, post_date=post_date):
+                return 0
+        if not _is_local_daily_post(article_path, post_date):
+            raise RuntimeError("找不到本机测速生成的当天文章")
+        git("add", "--", article)
+        git("commit", "-m", subject, "--only", "--", article)
+        commits = [git("rev-parse", "HEAD").strip()]
+
+    commit = commits[0]
+    parent = _publish_commit_parent(git, commit, article, subject)
+    if parent != remote:
+        try:
+            git("rebase", "--onto", remote, parent, branch)
+        except RuntimeError:
+            git("rebase", "--abort")
+            raise
+        commit = git("rev-parse", "HEAD").strip()
+        if _publish_commit_parent(git, commit, article, subject) != remote:
+            raise RuntimeError("本地发布提交与 GitHub 的 main 分支不同步")
+
+    git("push", "origin", f"{commit}:refs/heads/main")
+    print(f"已推送当天文章：{article}")
+    return 0
+
+
+def publish_local_post(executable, *, blog_root=None):
+    blog_root = _resolve_blog_root(blog_root)
+    post_date = datetime.now(LOCAL_BEIJING_TIME).date()
+    with _local_publish_lock(blog_root):
+        return _publish_local_post(executable, blog_root, post_date)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="每日免费节点文章生成及本机测速")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-only", action="store_true", help="只测速并在终端显示结果")
+    mode.add_argument("--generate-local", action="store_true", help="使用本机测速达标节点生成当天文章")
+    mode.add_argument("--publish-local", action="store_true", help="生成当天文章并只推送该文章到 GitHub")
+    parser.add_argument("--repo-root", help="闲置电脑上独立博客仓库的完整路径")
+    parser.add_argument("--dry-run", action="store_true", help="验证本机测速和文章生成，在内存中渲染")
+    parser.add_argument("--sing-box", help="本机 sing-box 可执行文件的路径")
+    args = parser.parse_args(argv)
+    if args.dry_run and not args.generate_local:
+        parser.error("--dry-run 需要与 --generate-local 一起使用")
+    if args.repo_root and not (args.generate_local or args.publish_local):
+        parser.error("--repo-root 需要与 --generate-local 或 --publish-local 一起使用")
+    if args.check_only or args.generate_local or args.publish_local:
+        executable = args.sing_box or shutil.which("sing-box")
+        try:
+            if args.publish_local:
+                return publish_local_post(executable, blog_root=args.repo_root)
+            if args.generate_local:
+                return generate_local_post(executable, blog_root=args.repo_root, dry_run=args.dry_run)
+            return check_local_nodes(executable)
+        except (RuntimeError, OSError, ValueError) as exc:
+            print(f"本机任务失败：{exc}")
+            return 1
+    if args.sing_box is not None:
+        parser.error("--sing-box 需要与 --check-only、--generate-local 或 --publish-local 一起使用")
     generate_markdown()
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())
