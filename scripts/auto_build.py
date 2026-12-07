@@ -979,12 +979,14 @@ categories:
 
 如果你厌倦了每天寻找免费节点、忍受不稳定和限速，强烈推荐使用以下博主长期精选的高速 VPS 与优质专线。无论是自己搭建节点还是直接用机场，均支持 4K/8K 秒开：
 
+* **【NodeMach】**：精品线路 VPS，CN2 GIA，含 IPv4 与 /64 IPv6。通过 Chris 专属链接购买与续费，终身额外享 **95 折**。
+  [👆 点击前往专属优惠](https://www.nodemach.com/welcome?vcd=9f2694fe)
 * **【极速cloud机场】：** 极速稳定的顶级优化线路，全节点解锁 ChatGPT 与流媒体。
   [👉 点击前往注册试用](https://191.101.132.80/#/register?code=yMetD7Ux)
 * **【搬瓦工 BandwagonHost】：** 传家宝级高端 VPS，极其适合自建稳定不翻车的强力翻墙节点！
   [👉 点击这里直达抢购](https://bandwagonhost.com/aff.php?aff=82013)
-* **【NodeMach】**：精品线路 VPS，CN2 GIA，含 IPv4 与 /64 IPv6。通过 Chris 专属链接购买与续费，终身额外享 **95 折**。
-  [👆 点击前往专属优惠](https://www.nodemach.com/welcome?vcd=9f2694fe)
+* **各价位VPS推荐：** [点击查看](https://lanyun122.github.io/blog/recommend/1-vps/)
+
 
 
 ---
