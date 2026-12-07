@@ -1002,9 +1002,43 @@ categories:
 * **【OnesProxy】**：静态 ISP 代理。通过推广链接注册可领取 **9 折**优惠券，注册时也可填写邀请码「u900002035」。
   [👆 点击领取优惠注册](https://app.onesproxy.com/channel_agent/track?invite_code=u900002035&user_source=1)
 
+
 ---
 
-## 五、 💳 国际支付方式
+
+## 三、 📱 代理工具
+
+- **Windows / macOS（Clash Verge Rev）：**[点击跳转](https://github.com/Clash-Verge-rev/clash-verge-rev/releases/latest)
+
+- **v2rayN：** [GitHub Releases 下载最新版](https://github.com/2dust/v2rayN/releases/latest)
+
+- **Android（NekoBox）：**[点击跳转](https://github.com/MatsuriDayo/NekoBoxForAndroid/releases)
+
+- **iOS / macOS（Shadowrocket）：**[点击跳转](https://apps.apple.com/us/app/shadowrocket/id932747118)
+
+###  3X-UI 一键部署命令
+
+在 FinalShell 中复制并执行下面的命令：
+
+固定安装 3X-UI v3.6.0（与本教程版本保持一致）
+```bash
+bash <(curl -Ls https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh) v3.6.0
+```
+
+### 🎬 链式代理配置教程
+
+用静态住宅 IP 做前置代理时，可按下面两条视频配置链式代理。
+
+**iOS（Shadowrocket / 小火箭）：** [点击观看教程](https://youtu.be/tQCkRt8d5NA)
+
+**Windows / macOS（Clash Verge）：** [点击观看教程](https://youtu.be/UvU213ebRQE)
+
+**Windows （v2rayN）：** [点击观看教程](https://youtu.be/LdflraxfvEs?si=YiAPw2ERJLLbP1iR)
+
+
+---
+
+## 四、 💳 国际支付方式
 
 ### 🌐 国际虚拟卡
 
@@ -1031,7 +1065,7 @@ categories:
   
 ---
 
-## 四、 🔍 IP 质量检测工具
+## 五、 🔍 IP 质量检测工具
 
 - 👉 **[Ping0](https://ping0.cc/)（查询当前网络 IP 纯净度）**
 - 👉 **[IPinfo](https://ipinfo.io/tools/pingable-ips)（查询当前网络 IP 类型以及ASN）**
@@ -1040,7 +1074,7 @@ categories:
 - 👉 **[IPIPAI IP 检测](https://ipipai.com/index-zh.html)**
 
 
-## 五、 🎬 奈飞 / Disney+ / AI 工具独立账号合租
+## 六、 🎬 奈飞 / Disney+ / AI 工具独立账号合租
 
 买得起节点，但看不起几百块一年的流媒体官方会员？使用平台发车，花几块钱直接上车顶流 AI 和影音综合平台：
 
@@ -1082,7 +1116,7 @@ categories:
 
 ---
 
-## 六、 📱 跨境硬件与 eSIM 神器
+## 七、 📱 跨境硬件与 eSIM 神器
 
 做跨境运营、注册各类海外高风险账号（如 Telegram、美区 Apple ID、TikTok 等），海外手机卡是刚需！
 
@@ -1113,7 +1147,7 @@ categories:
 
 ---
 
-## 七、 🎁 {today_cn}免费节点限时领取区
+## 八、 🎁 {today_cn}免费节点限时领取区
 
 !!! warning "节点有效提示"
     * 下方节点为单节点分享，不支持导入订阅，请点击“一键复制”后在客户端（v2rayN / 小火箭 / Clash / Mihomo）中选择 **“从剪贴板导入”**。
