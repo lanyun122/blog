@@ -983,12 +983,9 @@ categories:
   [👉 点击前往注册试用](https://191.101.132.80/#/register?code=yMetD7Ux)
 * **【搬瓦工 BandwagonHost】：** 传家宝级高端 VPS，极其适合自建稳定不翻车的强力翻墙节点！
   [👉 点击这里直达抢购](https://bandwagonhost.com/aff.php?aff=82013)
-* **【华纳云 HNCloud】：** 高性价比免备案云服务器，延迟稳如泰山。结账输入优惠码 `10%OFF` 立享 **9 折**。
-  [👉 点击领取优惠上车](https://www.hncloud.com/light_cloud.html?k=AJBOVJ)
-* **【JTTI 极速服务器】：** 优质专线网络，抗风控与解锁能力极强。
-  [👉 点击前往选购套餐](https://www.jtti.cc/zh/light_cloud.html?k=KBZNYL)
-* **【VMISS】：** 低至十几元每月的优质 BGP 线路 VPS，多号运营与自建极具性价比。
-  [👉 点击这里立省发车](https://app.vmiss.com/aff.php?aff=5292)
+* **【NodeMach】**：精品线路 VPS，CN2 GIA，含 IPv4 与 /64 IPv6。通过 Chris 专属链接购买与续费，终身额外享 **95 折**。
+  [👆 点击前往专属优惠](https://www.nodemach.com/welcome?vcd=9f2694fe)
+
 
 ---
 
@@ -1000,17 +997,48 @@ categories:
   [👉 点击领取优惠注册](https://www.webshare.io/?referral_code=lq6gy4n0ui6c)
 * **【Talor 住宅代理】：** 高纯净度住宅代理平台，业务成功率极高。注册时填写博主邀请码 `as5pidqk` 享受专属福利。
   [👉 点击前往直达后台](https://dashboard.talordata.com/reg?inviter_code=as5pidqk)
+* **【OnesProxy】**：静态 ISP 代理。通过推广链接注册可领取 **9 折**优惠券，注册时也可填写邀请码「u900002035」。
+  [👆 点击领取优惠注册](https://app.onesproxy.com/channel_agent/track?invite_code=u900002035&user_source=1)
 
 ---
 
-## 三、 💳 **国际虚拟卡申请教程：**
+## 五、 💳 国际支付方式
 
-  [▶️ Bybit U卡（台湾）](https://partner.bybit.com/b/148332)　[▶️ Bybit U卡（哈萨克斯坦）](https://partner.bybit.com/b/148332)
+### 🌐 国际虚拟卡
+
+- **Bybit U 卡申请教程：**
+
+  [▶ Bybit U卡（台湾）](https://partner.bybit.com/b/148332)
+  [▶ Bybit U卡（哈萨克斯坦）](https://partner.bybit.com/b/148332)
+
+**Bybit 充值教程：** [点击观看教程](https://youtu.be/b0fhhFboCYw)
+
+### 🏦 实体银行卡
+
+- **招商银行万事达人民币普卡（实体借记卡）：**
+
+  [▶ 前往招商银行官方渠道申请](https://market.cmbchina.com/MPage/online/240909170402139/wsdsjk/index.html)
+
+  > 打开招商银行 App，搜索“万事达普卡”，按照页面提示提交申请。
+
+### 美国地址生成器
+- **美国地址格式参考工具：** [点击跳转](https://www.meiguodizhi.com/)
+
+---
 
   
 ---
 
-## 四、 🎬 奈飞 / Disney+ / AI 工具独立账号合租
+## 四、 🔍 IP 质量检测工具
+
+- 👉 **[Ping0](https://ping0.cc/)（查询当前网络 IP 纯净度）**
+- 👉 **[IPinfo](https://ipinfo.io/tools/pingable-ips)（查询当前网络 IP 类型以及ASN）**
+- 👉 **[ip.net IP 检测](https://ip.net.coffee/)**
+- 👉 **[ipok.io IP 检测](https://ipok.io/)**
+- 👉 **[IPIPAI IP 检测](https://ipipai.com/index-zh.html)**
+
+
+## 五、 🎬 奈飞 / Disney+ / AI 工具独立账号合租
 
 买得起节点，但看不起几百块一年的流媒体官方会员？使用平台发车，花几块钱直接上车顶流 AI 和影音综合平台：
 
@@ -1052,7 +1080,7 @@ categories:
 
 ---
 
-## 五、 📱 跨境硬件与 eSIM 神器
+## 六、 📱 跨境硬件与 eSIM 神器
 
 做跨境运营、注册各类海外高风险账号（如 Telegram、美区 Apple ID、TikTok 等），海外手机卡是刚需！
 
@@ -1083,7 +1111,7 @@ categories:
 
 ---
 
-## 三、 🎁 {today_cn}免费节点限时领取区
+## 七、 🎁 {today_cn}免费节点限时领取区
 
 !!! warning "节点有效提示"
     * 下方节点为单节点分享，不支持导入订阅，请点击“一键复制”后在客户端（v2rayN / 小火箭 / Clash / Mihomo）中选择 **“从剪贴板导入”**。
