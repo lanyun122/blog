@@ -997,8 +997,7 @@ categories:
 
 * **【Webshare】：** 全网极致性价比的静态住宅 IP，月付低至 4.8 元，深评测绝对不过期！
   [👉 点击领取优惠注册](https://www.webshare.io/?referral_code=lq6gy4n0ui6c)
-* **【Talor 住宅代理】：** 高纯净度住宅代理平台，业务成功率极高。注册时填写博主邀请码 `as5pidqk` 享受专属福利。
-  [👉 点击前往直达后台](https://dashboard.talordata.com/reg?inviter_code=as5pidqk)
+  [👉 webhare测评使用视频](https://youtu.be/Y-R0Js5BsPQ?si=xW6Kuwr9nkcL0g4j)
 * **【OnesProxy】**：静态 ISP 代理。通过推广链接注册可领取 **9 折**优惠券，注册时也可填写邀请码「u900002035」。
   [👆 点击领取优惠注册](https://app.onesproxy.com/channel_agent/track?invite_code=u900002035&user_source=1)
 
